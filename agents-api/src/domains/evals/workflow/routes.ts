@@ -1,13 +1,14 @@
 /**
  * Workflow route handlers for Hono.
  *
- * These routes expose the generated workflow handlers from `workflow build`.
- * The postgres world queues jobs via pg-boss, then calls these endpoints.
+ * These routes expose the generated workflow handlers from `scripts/build-workflow.ts`.
+ * The postgres and local worlds deliver every queue message (workflow and step)
+ * to the flow endpoint.
  *
- * Generated files:
- * - .well-known/workflow/v1/flow.cjs (CJS bundle)
- * - .well-known/workflow/v1/step.cjs (CJS bundle)
- * - .well-known/workflow/v1/webhook.mjs (ESM)
+ * Generated files (ESM):
+ * - .well-known/workflow/v1/flow.mjs (workflow and step handler)
+ * - .well-known/workflow/v1/__step_registrations.mjs (step registrations, bundled into flow.mjs)
+ * - .well-known/workflow/v1/webhook.mjs
  */
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -17,6 +18,8 @@ import { Hono } from 'hono';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
+// The bundles are ESM. Loading them with require() (Node 22.12+) keeps them out
+// of the Vite dev server's module graph.
 const require = createRequire(import.meta.url);
 
 function findPackageRoot(startDir: string): string {
@@ -61,87 +64,41 @@ function resolveWorkflowPath(filename: string): string {
   return preferred;
 }
 
-const flowPath = resolveWorkflowPath('flow.cjs');
-const stepPath = resolveWorkflowPath('step.cjs');
+const flowPath = resolveWorkflowPath('flow.mjs');
 const webhookPath = resolveWorkflowPath('webhook.mjs');
 
-let flowHandler: any;
-let stepHandler: any;
-let webhook: any;
+type RouteHandler = (req: Request) => Response | Promise<Response>;
+type HandlerModule = Partial<Record<string, RouteHandler>>;
 
-function loadCjsHandlers() {
-  if (!flowHandler) {
-    flowHandler = require(flowPath);
-    stepHandler = require(stepPath);
-  }
+let flowModule: HandlerModule | undefined;
+let webhookModule: HandlerModule | undefined;
+
+function loadFlowHandler(): HandlerModule {
+  flowModule ??= require(flowPath) as HandlerModule;
+  return flowModule;
 }
 
-async function loadWebhookHandler() {
-  if (!webhook) {
-    webhook = await import(webhookPath);
-  }
+function loadWebhookHandler(): HandlerModule {
+  webhookModule ??= require(webhookPath) as HandlerModule;
+  return webhookModule;
 }
 
 export const workflowRoutes = new Hono();
 
-/**
- * Smart dispatcher that routes to flow or step handler based on queueName.
- * Handles cases where Vercel Queue delivers step messages to /flow endpoint.
- */
-async function dispatchFlowOrStep(c: any) {
-  loadCjsHandlers();
-
-  const bodyBuf = await c.req.arrayBuffer();
-
-  // Check header first (postgres world/local world uses x-vqs-queue-name header)
-  let queueName: string | undefined = c.req.header('x-vqs-queue-name');
-
-  // Fall back to body for Vercel Queue envelope
-  if (!queueName) {
-    try {
-      const evt = JSON.parse(new TextDecoder().decode(bodyBuf));
-      queueName = evt?.data?.queueName;
-    } catch {
-      // Ignore parse errors
-    }
-  }
-
-  const isStep = typeof queueName === 'string' && queueName.startsWith('__wkf_step_');
-
-  const rawUrl = c.req.raw.url;
-  const url = new URL(rawUrl);
-  url.pathname = isStep ? '/.well-known/workflow/v1/step' : '/.well-known/workflow/v1/flow';
-
-  const fixedRequest = new Request(url.toString(), {
-    method: 'POST',
-    headers: c.req.raw.headers,
-    body: bodyBuf,
-  });
-
-  const flow =
-    flowHandler?.POST || flowHandler?.default?.POST || flowHandler?.default || flowHandler;
-  const step =
-    stepHandler?.POST || stepHandler?.default?.POST || stepHandler?.default || stepHandler;
-
-  const handler = isStep ? step : flow;
-  if (typeof handler !== 'function') {
+workflowRoutes.post('/workflow/v1/flow', async (c) => {
+  const { POST } = loadFlowHandler();
+  if (typeof POST !== 'function') {
     return c.json({ error: 'Handler not found' }, 500);
   }
-
-  return handler(fixedRequest);
-}
-
-workflowRoutes.post('/workflow/v1/flow', dispatchFlowOrStep);
-workflowRoutes.post('/workflow/v1/step', dispatchFlowOrStep);
+  return POST(c.req.raw);
+});
 
 workflowRoutes.all('/workflow/v1/webhook/:token', async (c) => {
   try {
-    await loadWebhookHandler();
-    const req = c.req.raw;
-    const method = req.method as string;
-    const handler = webhook[method] ?? webhook.default?.[method] ?? webhook.default;
+    const webhook = loadWebhookHandler();
+    const handler = webhook[c.req.method];
     if (handler) {
-      return handler(req);
+      return handler(c.req.raw);
     }
     return c.json({ error: 'Method not allowed' }, 405);
   } catch (err) {

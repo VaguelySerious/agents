@@ -9,7 +9,7 @@
  * Vite query suffixes. Files are restored to their original state after the build.
  */
 import { readdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { dirname, resolve, sep } from 'node:path';
 import { StandaloneBuilder } from '@workflow/builders';
 
 async function findFilesWithRawImports(dir: string): Promise<string[]> {
@@ -64,19 +64,32 @@ const config = {
   dirs: ['./src/domains/evals/workflow', './src/domains/run/workflow'],
   workingDir: process.cwd(),
   buildTarget: 'standalone' as const,
-  stepsBundlePath: './.well-known/workflow/v1/step.cjs',
-  workflowsBundlePath: './.well-known/workflow/v1/flow.cjs',
+  stepsBundlePath: './.well-known/workflow/v1/__step_registrations.mjs',
+  workflowsBundlePath: './.well-known/workflow/v1/flow.mjs',
   webhookBundlePath: './.well-known/workflow/v1/webhook.mjs',
   // Externalize native modules that can't be bundled
   externalPackages: ['@napi-rs/keyring', 'cron-parser'],
 };
+
+/**
+ * StandaloneBuilder discovers workflow files across the whole working directory,
+ * which includes the previous build's `dist/` output. Restrict discovery to the
+ * configured workflow directories so compiled copies are never bundled twice.
+ */
+class AgentsApiWorkflowBuilder extends StandaloneBuilder {
+  protected override async getInputFiles(): Promise<string[]> {
+    const roots = config.dirs.map((dir) => `${resolve(config.workingDir, dir)}${sep}`);
+    const files = await super.getInputFiles();
+    return files.filter((file) => roots.some((root) => file.startsWith(root)));
+  }
+}
 
 async function build() {
   console.log('Building workflow bundles...');
   console.log('External packages:', config.externalPackages);
 
   await withInlinedRawImports(async () => {
-    const builder = new StandaloneBuilder(config);
+    const builder = new AgentsApiWorkflowBuilder(config);
     await builder.build();
   });
 

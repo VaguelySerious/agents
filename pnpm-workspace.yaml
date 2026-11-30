@@ -82,7 +82,7 @@ overrides:
   # (pnpm check:overrides).
   next: ^16.4.6 # https://github.com/advisories/GHSA-2464-fhr4-w9xw + GHSA-673q-mjm6-r5xr (unauthenticated RCE, fixed in 16.4.1)
   # Security overrides — upstream packages haven't released fixes
-  devalue: ">=5.6.3" # @workflow/core pins 5.6.0; DoS + prototype pollution
+  "devalue@<5.6.3": ">=5.6.3" # DoS + prototype pollution; @workflow/core 5.x pins devalue 6
   rollup: ">=4.59.0" # vite lockfile pins 4.54.0; arbitrary file write
   undici: ">=6.24.0" # @workflow/web pins 6.22.0; unbounded decompression DoS
   fast-xml-parser: ">=5.7.0" # XML comment/CDATA injection

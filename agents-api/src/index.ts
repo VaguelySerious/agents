@@ -19,7 +19,7 @@ import { createAgentsHono } from './createApp';
 import { startSchedulerWorkflow } from './domains/run/services/SchedulerService';
 import { createAgentsAuth } from './factory';
 import type { SandboxConfig } from './types';
-import { recoverOrphanedWorkflows, world } from './workflow/world';
+import { world } from './workflow/world';
 
 export type { AppConfig, AppVariables } from './types';
 
@@ -113,7 +113,8 @@ import { scheduleEnsurePlaygroundAppConfig } from './startup/playground-app';
 
 scheduleEnsurePlaygroundAppConfig();
 
-// Start the workflow world worker and recover orphaned workflows.
+// Start the workflow world worker. On start, the postgres and local worlds
+// re-enqueue their active runs, so runs interrupted by a restart continue.
 const workflowWorld = process.env.WORKFLOW_TARGET_WORLD || 'local';
 if (workflowWorld === '@workflow/world-postgres' || workflowWorld === 'local') {
   const STARTUP_DELAY_MS = 3000; // Wait for Vite/server to start
@@ -124,19 +125,8 @@ if (workflowWorld === '@workflow/world-postgres' || workflowWorld === 'local') {
 
   setTimeout(async () => {
     try {
-      if (workflowWorld === '@workflow/world-postgres') {
-        await world.start();
-        logger.info({}, 'Workflow world worker started successfully');
-      } else {
-        logger.info(
-          { targetWorld: workflowWorld },
-          'Workflow world does not require explicit start'
-        );
-      }
-      const recoveredCount = await recoverOrphanedWorkflows();
-      if (recoveredCount > 0) {
-        logger.info({ recoveredCount }, 'Recovered orphaned workflow(s)');
-      }
+      await world.start?.();
+      logger.info({ targetWorld: workflowWorld }, 'Workflow world started successfully');
       await startSchedulerWorkflow();
       logger.info({}, 'Scheduler workflow started');
     } catch (err) {
